@@ -23,7 +23,7 @@ jobs:
           ls -l base.img base.img.xz
       - name: Look inside
         run: |
-          set -uo pipefail
+          set +e   # keep going when a file does not exist
           L=$(sudo losetup -Pf --show --read-only base.img)
           sudo mkdir -p /tmp/b /tmp/r
           sudo mount -o ro "${L}p1" /tmp/b && sudo mount -o ro,noload "${L}p2" /tmp/r
