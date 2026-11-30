@@ -1,0 +1,89 @@
+<!DOCTYPE html>
+<html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>LUNA-Pi stage 0</title>
+<!-- LUNA-Pi stage 0 test page. History: 0.0.1 2026-11-30 first version -->
+<style>
+:root{color-scheme:dark}
+body{margin:0;background:#0b1020;color:#e6ebf5;font:16px/1.6 system-ui,sans-serif}
+main{max-width:640px;margin:0 auto;padding:16px}
+h1{font-size:22px;margin:4px 0 12px}h2{font-size:17px;margin:0 0 8px}
+.c{background:#1a2442;border:1px solid #2c3b66;border-radius:14px;padding:14px;margin:0 0 14px}
+#big{font-size:20px;font-weight:700}.ok{color:#7ee2a8}.ng{color:#ff9a8a}
+table{width:100%;border-collapse:collapse}
+td,th{padding:5px 4px;border-top:1px solid #2c3b66;text-align:left;vertical-align:top;overflow-wrap:anywhere}
+tr:first-child>*{border-top:0}th{font-weight:400;color:#a9b5d1}#st td:first-child{width:46%;color:#a9b5d1}
+.d{color:#a9b5d1;font-size:14px;font-weight:400}a{color:#8fc7ff}
+button{font:inherit;min-height:46px;padding:8px 18px;border-radius:10px;border:1px solid #46609f;background:#2a4278;color:#fff;margin:4px 8px 4px 0}
+button:disabled{opacity:.5}.off{background:#6b2c2c;border-color:#a04a4a}
+</style></head><body><main>
+<h1>LUNA-Pi 段階 0 <span class="d">stage 0 test</span></h1>
+<div class="c"><div id="big">読み込み中… / Loading…</div><div class="d" id="sub"></div></div>
+<div class="c"><h2>状態 <span class="d">Status</span></h2><table id="st"></table></div>
+<div class="c"><h2>つながっている機器 <span class="d">Connected devices</span></h2><table id="cl"></table></div>
+<div class="c"><h2>起動の記録 <span class="d">Boots</span></h2><table id="hist"></table></div>
+<div class="c"><h2>電源 <span class="d">Power</span></h2>
+<button id="rb">再起動 / Restart</button><button id="po" class="off">電源を切る / Shut down</button>
+<div class="d" id="pm">電源を切るときは、ボタンを押し、緑の LED が消えてから電源を抜いてください。<br>Press "Shut down" and wait until the green LED goes off before you unplug the power.</div></div>
+<script>
+"use strict";
+const $=i=>document.getElementById(i);
+// textContent only: names from other devices are not trusted
+const el=(t,x)=>{const e=document.createElement(t);if(x!=null)e.textContent=x;return e};
+function rows(id,head,list){
+  const t=$(id);t.textContent="";
+  for(const r of (head?[head]:[]).concat(list)){
+    const tr=el("tr");
+    for(const x of r){const c=el(r===head?"th":"td");if(x instanceof Node)c.append(x);else c.textContent=x==null||x===""?"-":x;tr.append(c)}
+    t.append(tr);
+  }
+}
+let off=false;
+async function load(){
+  if(off)return;
+  const ac=new AbortController(),tm=setTimeout(()=>ac.abort(),2500);
+  try{
+    const r=await fetch("/api/status",{cache:"no-store",signal:ac.signal});
+    if(r.status===503){$("big").textContent="Pi の Wi-Fi を準備しています… / Starting…";$("big").className="";return}
+    if(!r.ok)throw new Error("status "+r.status);
+    const s=await r.json();
+    if(off)return;
+    $("big").textContent=s.up?"✓ Pi の Wi-Fi が動いています / The Wi-Fi is running":"Pi の Wi-Fi が動いていません / The Wi-Fi is not running";
+    $("big").className=s.up?"ok":"ng";
+    $("sub").textContent=s.up&&s.mode==="OPEN"?"パスワードつき(WPA2)で始められなかったので、パスワードなしで動いています。 / WPA2 did not start, so this network is open.":"";
+    const st=[["Wi-Fi",s.ssid],["方式 / Security",s.mode],["アドレス / Address",s.address],["機種 / Model",s.model],
+      ["起動した回数 / Boots",s.boots],["Wi-Fi が使えるまで / Ready after",s.ap_s==null?"-":s.ap_s+" 秒 / s"],
+      ["試した回数 / Tries",s.tries],["止まった回数 / Drops",s.drops],
+      ["動いている時間 / Uptime",Math.floor(s.uptime/60)+" 分 / min "+Math.floor(s.uptime%60)+" 秒 / s"],
+      ["メモリの空き / Free memory",s.mem_free_mb+" / "+s.mem_total_mb+" MB"],
+      ["SD の空き / Free SD",(s.disk_free_mb/1024).toFixed(1)+" / "+(s.disk_total_mb/1024).toFixed(1)+" GB"],
+      ["温度 / Temperature",s.temp_c==null?"-":s.temp_c+" ℃"],["版 / Version",s.release||s.version]];
+    if(s.error)st.push(["エラー / Error",s.error]);
+    rows("st",null,st);
+    const cl=s.clients.map(c=>{
+      let a=c.ip;
+      if(/^192\.168\.44\.\d{1,3}$/.test(c.ip)){a=el("a",c.ip);a.href="http://"+c.ip+"/";a.target="_blank";a.rel="noopener"}
+      return [a,c.name,c.signal==null?"-":c.signal+" dBm"];
+    });
+    rows("cl",cl.length?["IP","名前 / Name","電波 / Signal"]:null,cl.length?cl:[["なし / None"]]);
+    rows("hist",["回 / No.","Wi-Fi まで / Ready","方式 / Security","止まった / Drops"],
+      s.history.slice().reverse().map(h=>[h.n,h.ap_s==null?"使えず / Failed":h.ap_s+" s",h.mode,h.drops]));
+  }catch(e){
+    if(off)return;
+    $("big").textContent="Pi につながりません。Wi-Fi の接続を確かめてください / Cannot reach the Pi";$("big").className="ng";
+  }finally{clearTimeout(tm)}
+}
+async function power(action,q,done){
+  if(!confirm(q))return;
+  $("rb").disabled=$("po").disabled=true;
+  try{
+    const r=await fetch("/api/power",{method:"POST",headers:{"X-LUNA":"1","Content-Type":"text/plain"},body:action});
+    if(!r.ok)throw new Error("status "+r.status);
+    $("pm").textContent=done;
+    if(action==="poweroff"){off=true;$("big").textContent="電源を切っています / Shutting down";$("big").className=""}
+    else setTimeout(()=>{$("rb").disabled=$("po").disabled=false},60000);
+  }catch(e){$("pm").textContent="できませんでした / Failed";$("rb").disabled=$("po").disabled=false}
+}
+$("rb").onclick=()=>power("reboot","再起動しますか? / Restart?","再起動しています。1〜2 分待って、もう一度 Pi の Wi-Fi につないでください。 / Restarting. Wait 1-2 minutes and connect to the Wi-Fi again.");
+$("po").onclick=()=>power("poweroff","電源を切りますか? / Shut down?","緑の LED が消えてから、電源を抜いてください。 / Wait until the green LED goes off, then unplug the power.");
+load();setInterval(load,3000);
+</script></main></body></html>

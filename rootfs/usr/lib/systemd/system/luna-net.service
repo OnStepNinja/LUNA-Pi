@@ -1,0 +1,17 @@
+[Unit]
+Description=LUNA-Pi stage 0: Wi-Fi access point and start-up log
+Wants=NetworkManager.service
+After=NetworkManager.service systemd-tmpfiles-setup.service
+RequiresMountsFor=/boot/firmware
+
+[Service]
+ExecStart=/usr/bin/python3 -B /usr/lib/luna-stage0/luna_net.py
+StateDirectory=luna-stage0
+Restart=always
+RestartSec=5
+# The log is also written at shutdown. Only the main program gets the signal, so its commands can finish
+KillMode=mixed
+TimeoutStopSec=120
+
+[Install]
+WantedBy=multi-user.target

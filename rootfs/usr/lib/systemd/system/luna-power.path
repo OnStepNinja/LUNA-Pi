@@ -1,0 +1,9 @@
+[Unit]
+Description=LUNA-Pi stage 0: wait for a restart or shutdown request
+After=systemd-tmpfiles-setup.service
+
+[Path]
+PathExists=/run/luna-stage0/req/request
+
+[Install]
+WantedBy=multi-user.target

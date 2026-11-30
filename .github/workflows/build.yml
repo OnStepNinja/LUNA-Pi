@@ -1,0 +1,42 @@
+# Makes the stage 0 test image. It runs only when it is started by hand, on a free standard runner of a public repository
+# The image is kept for 3 days. Anyone who is signed in to GitHub can download it during that time
+name: Build the stage 0 image
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: build
+  cancel-in-progress: false
+jobs:
+  build:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Tests that do not need a Pi
+        run: python3 -B tests/test_stage0.py
+      - name: Tools
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends systemd-container dosfstools e2fsprogs xz-utils
+      - name: Build and check
+        id: build
+        run: sudo --preserve-env=GITHUB_SHA,GITHUB_OUTPUT bash build/build.sh
+      - name: Summary
+        run: |
+          {
+            echo "### ${{ steps.build.outputs.name }}"
+            echo '```'
+            cat "work/${{ steps.build.outputs.name }}.sha256"
+            stat -c '%s bytes' "work/${{ steps.build.outputs.name }}"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          path: work/${{ steps.build.outputs.name }}
+          archive: false
+          retention-days: 3
+          if-no-files-found: error

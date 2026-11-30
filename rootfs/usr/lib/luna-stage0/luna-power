@@ -1,0 +1,12 @@
+#!/bin/sh
+# Accepts only "reboot" or "poweroff" from the test page (luna_web.py). Started as root by luna-power.path
+# History: 0.0.1  2026-11-30  first version
+F=/run/luna-stage0/req/request
+A=
+if [ -f "$F" ] && [ ! -L "$F" ]; then A=$(timeout 3 head -c 16 "$F"); fi
+rm -rf "$F"
+case "$A" in
+  reboot)   exec systemctl --no-block reboot ;;
+  poweroff) exec systemctl --no-block poweroff ;;
+esac
+echo "request refused"

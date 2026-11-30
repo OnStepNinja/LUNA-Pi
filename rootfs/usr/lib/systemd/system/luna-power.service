@@ -1,0 +1,6 @@
+[Unit]
+Description=LUNA-Pi stage 0: restart or shut down
+
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/luna-stage0/luna-power
