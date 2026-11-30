@@ -1,0 +1,49 @@
+# Shows how the official image starts (Wi-Fi, first boot, cloud-init). It changes nothing and publishes no files
+name: Inspect the official image
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  inspect:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Download and check the official image
+        run: |
+          set -euo pipefail
+          . build/base-image.env
+          df -h / /mnt | cat
+          curl -fsSL --retry 3 -o base.img.xz "$BASE_URL"
+          echo "$BASE_SHA256  base.img.xz" | sha256sum -c -
+          xz -dc -T0 base.img.xz > base.img
+          ls -l base.img base.img.xz
+      - name: Look inside
+        run: |
+          set -uo pipefail
+          L=$(sudo losetup -Pf --show --read-only base.img)
+          sudo mkdir -p /tmp/b /tmp/r
+          sudo mount -o ro "${L}p1" /tmp/b && sudo mount -o ro,noload "${L}p2" /tmp/r
+          R=/tmp/r
+          sec() { echo; echo "##### $*"; }
+          sec partitions; sudo fdisk -l "$L" | cat; df -h /tmp/b /tmp/r | cat
+          sec boot files; ls -la /tmp/b | head -70
+          for f in cmdline.txt config.txt user-data meta-data network-config; do sec "boot/$f"; sudo cat /tmp/b/$f 2>/dev/null; done
+          sec fstab; sudo cat $R/etc/fstab
+          sec NetworkManager; sudo ls -laR $R/etc/NetworkManager $R/usr/lib/NetworkManager/conf.d $R/etc/netplan 2>/dev/null; sudo cat $R/var/lib/NetworkManager/NetworkManager.state $R/etc/NetworkManager/NetworkManager.conf; sudo sh -c "cat $R/etc/NetworkManager/conf.d/* $R/usr/lib/NetworkManager/conf.d/*" 2>/dev/null
+          sec rfkill; sudo ls -la $R/var/lib/systemd/rfkill; sudo grep -rnI "rfkill" $R/etc/modprobe.d $R/usr/lib/modprobe.d $R/usr/lib/systemd/system $R/usr/lib/raspberrypi-sys-mods 2>/dev/null | head -20
+          sec enabled units; sudo find $R/etc/systemd/system -type l -printf '%P -> %l\n' | sort
+          for u in userconfig rpi-resize regenerate_ssh_host_keys sshswitch cloud-init-main cloud-init-local cloud-init-network cloud-config cloud-final NetworkManager NetworkManager-wait-online rpi-resize-swap-file; do
+            f=$(sudo find $R/usr/lib/systemd/system $R/etc/systemd/system -maxdepth 1 -type f -name "$u.service" | head -1)
+            if [ -n "$f" ]; then sec "unit ${f#$R}"; sudo cat "$f"; fi
+          done
+          sec cloud config; sudo ls -la $R/etc/cloud $R/etc/cloud/cloud.cfg.d; sudo cat $R/etc/cloud/cloud.cfg | grep -vE '^\s*(#|$)'; sudo sh -c "cat $R/etc/cloud/cloud.cfg.d/*" | grep -vE '^\s*(#|$)'
+          sec raspi-config wifi country; sudo grep -n -A45 "^do_wifi_country" $R/usr/bin/raspi-config
+          sec users; sudo awk -F: '$3==0||$3>=1000{print $1":"$3":"$7}' $R/etc/passwd; sudo awk -F: '$1=="root"||$1=="pi"||$1=="rpi-first-boot-wizard"{print $1": "($2 ~ /^[*!]/ ? "locked":"HAS PASSWORD")}' $R/etc/shadow
+          sec ids; sudo sh -c "cat $R/etc/machine-id; ls $R/etc/ssh"; sudo cat $R/etc/hostname
+          sec journald; sudo sh -c "cat $R/etc/systemd/journald.conf $R/usr/lib/systemd/journald.conf.d/* $R/etc/systemd/journald.conf.d/*" 2>/dev/null | grep -vE '^\s*(#|$)'
+          sec first boot scripts; sudo ls -la $R/usr/lib/raspberrypi-sys-mods $R/usr/lib/userconf-pi 2>/dev/null; sudo ls $R/etc/issue.d 2>/dev/null
+          sudo umount /tmp/b /tmp/r; sudo losetup -d "$L"

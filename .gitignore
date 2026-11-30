@@ -1,0 +1,4 @@
+*.img
+*.img.xz
+__pycache__/
+/work/
