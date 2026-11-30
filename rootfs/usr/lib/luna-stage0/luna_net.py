@@ -2,6 +2,7 @@
 # luna_net.py - LUNA-Pi stage 0: starts the Wi-Fi access point, watches it and writes the start-up log. Runs as root
 #
 # History:
+#   0.0.2  2026-11-30  same program as 0.0.1. The image no longer starts systemd-firstboot (it could wait for an answer)
 #   0.0.1  2026-11-30  first version
 #
 # - SSID "LUNA-PI-xxxx" (last 4 digits of the Wi-Fi MAC address), WPA2, address 192.168.44.1
@@ -13,7 +14,7 @@
 #   LUNA_BOOT_LOG_PREV.txt. MAC addresses are hidden
 import json, os, re, signal, subprocess, sys, time
 
-VERSION = '0.0.1'
+VERSION = '0.0.2'
 IFACE = 'wlan0'
 ADDRESS = '192.168.44.1'
 PASSWORD = 'luna-pi-test'          # a public test password, the same in every test image

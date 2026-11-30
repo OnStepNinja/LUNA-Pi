@@ -4,6 +4,7 @@
 # Result: work/luna-pi-stage0-<version>.img.xz and .sha256
 #
 # History:
+#   2026-11-30  systemd-firstboot is off (it could stop the start and wait for an answer). Stronger compression
 #   2026-11-30  first version
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -54,7 +55,7 @@ sed -i 's/^WirelessEnabled=.*/WirelessEnabled=true/' "$R/var/lib/NetworkManager/
 grep -qx 'WirelessEnabled=true' "$R/var/lib/NetworkManager/NetworkManager.state"
 # No first-boot questions, no cloud-init, no SSH, no mDNS, no automatic updates (there is no internet in this test)
 touch "$R/etc/cloud/cloud-init.disabled"
-for u in userconfig.service sshswitch.service ssh.service ssh.socket avahi-daemon.service avahi-daemon.socket \
+for u in userconfig.service systemd-firstboot.service sshswitch.service ssh.service ssh.socket avahi-daemon.service avahi-daemon.socket \
          apt-daily.timer apt-daily-upgrade.timer; do
   systemctl --root="$R" disable "$u" 2>/dev/null || true
   rm -f "$R/etc/systemd/system/$u"
@@ -103,7 +104,7 @@ e2fsck -fn "${LOOP}p2"
 losetup -d "$LOOP"; LOOP=
 
 step "compress"
-xz -T0 -6 "$IMG"
+time xz -T0 -9 "$IMG"
 xz -t -T0 "$IMG.xz"
 (cd work && sha256sum "$NAME.img.xz" | tee "$NAME.img.xz.sha256" && ls -l "$NAME.img.xz")
 [ "$(stat -c %s "$IMG.xz")" -lt 2147483648 ]   # GitHub Releases: each file must be under 2 GiB

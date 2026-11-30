@@ -4,6 +4,7 @@
 # It has no Wi-Fi chip, so this also checks what happens when the Wi-Fi does not start
 #
 # History:
+#   2026-11-30  also checks that systemd-firstboot does not start
 #   2026-11-30  first version
 set -euo pipefail
 R=$1 B=$2 W=$3
@@ -63,6 +64,8 @@ for u in luna-net.service luna-web.service luna-power.path NetworkManager.servic
 for u in ssh.service ssh.socket avahi-daemon.service userconfig.service; do
   if inside systemctl -q is-active "$u"; then echo "$u must not run"; exit 1; fi
 done
+if inside systemctl --failed --no-legend --plain | grep -E "firstboot|luna|NetworkManager"; then echo "a needed unit failed"; exit 1; fi
+[ "$(inside systemctl is-enabled systemd-firstboot.service || true)" = masked ] || { echo "systemd-firstboot is not off"; exit 1; }
 for p in 22 5353; do if inside ss -lntuH | awk '{print $5}' | grep -qE "[:.]$p\$"; then echo "port $p is open"; exit 1; fi; done
 inside ss -lntuH
 
