@@ -11,9 +11,9 @@ import luna_net as net
 PORT = 8794
 HOST = '127.0.0.1:%d' % PORT
 SAMPLE = {
-    'version': '0.0.1', 'release': 'LUNA-Pi stage 0, 0.0.1 (sample)', 'model': 'Raspberry Pi Zero 2 W Rev 1.0 (sample)',
+    'version': '0.0.3', 'release': 'LUNA-Pi stage 0, 0.0.3 (sample)', 'model': 'Raspberry Pi Zero 2 W Rev 1.0 (sample)',
     'up': True, 'ssid': 'LUNA-PI-ABCD', 'mode': 'WPA2', 'address': '192.168.44.1', 'error': '', 'boots': 3, 'ap_s': 24.6,
-    'tries': 1, 'drops': 0, 'uptime': 754.2, 'mem_total_mb': 418, 'mem_free_mb': 262, 'disk_total_mb': 29300,
+    'tries': 1, 'drops': 0, 'uptime': 754.2, 'mem_limit': 'works', 'mem_total_mb': 418, 'mem_free_mb': 262, 'disk_total_mb': 29300,
     'disk_free_mb': 26900, 'temp_c': 46.2,
     'history': [{'n': 1, 'ap_s': 41.3, 'mode': 'WPA2', 'tries': 1, 'drops': 0},
                 {'n': 2, 'ap_s': None, 'mode': None, 'tries': 4, 'drops': 0},
@@ -58,6 +58,19 @@ class NetTest(unittest.TestCase):
         self.assertEqual(d['wifi-sec.psk'], net.PASSWORD)
         self.assertTrue(8 <= len(net.PASSWORD) <= 63)
         self.assertFalse([x for x in net.profile_args('S', False) if 'wifi-sec' in x])
+
+    def test_wps_is_off(self):
+        a = net.profile_args('S', True)
+        self.assertEqual(dict(zip(a[::2], a[1::2]))['wifi-sec.wps-method'], '1')
+
+    def test_memory_result(self):
+        on, off = 'cpuset cpu io memory pids', 'cpuset cpu io pids'
+        for want, args in (('works', (on, 137, 'START')), ('works', (on, 255, 'START\nKilled')),
+                           ('not working', (on, 0, 'START\nDONE')), ('off', (off, 0, 'START\nDONE')),
+                           ('unknown', (on, 1, 'Failed to start transient service unit')), ('unknown', (on, 0, 'START')),
+                           ('unknown', (on, 124, 'timeout after 40 s')), ('unknown', (off, 1, 'START')),
+                           ('unknown', ('', 127, ''))):
+            self.assertEqual(net.memory_result(*args), want, args)
 
     def test_hide(self):
         t = net.hide('a b8:27:eb:12:ab:cd B8-27-EB-12-AB-CD x_b8:27:eb:12:ab:cd ' + net.PASSWORD + ' 192.168.44.57')

@@ -1,7 +1,7 @@
 <!DOCTYPE html>
 <html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>LUNA-Pi stage 0</title>
-<!-- LUNA-Pi stage 0 test page. History: 0.0.1 2026-11-30 first version -->
+<!-- LUNA-Pi stage 0 test page. History: 0.0.3 2026-11-30 shows if memory limits work / 0.0.1 2026-11-30 first version -->
 <style>
 :root{color-scheme:dark}
 body{margin:0;background:#0b1020;color:#e6ebf5;font:16px/1.6 system-ui,sans-serif}
@@ -55,6 +55,7 @@ async function load(){
       ["試した回数 / Tries",s.tries],["止まった回数 / Drops",s.drops],
       ["動いている時間 / Uptime",Math.floor(s.uptime/60)+" 分 / min "+Math.floor(s.uptime%60)+" 秒 / s"],
       ["メモリの空き / Free memory",s.mem_free_mb+" / "+s.mem_total_mb+" MB"],
+      ["メモリの上限 / Memory limit",({works:"使えます / Works",off:"使えません(機能が切れています) / Off","not working":"効きません / Not working",unknown:"分かりません / Unknown"})[s.mem_limit]||"調べています… / Testing…"],
       ["SD の空き / Free SD",(s.disk_free_mb/1024).toFixed(1)+" / "+(s.disk_total_mb/1024).toFixed(1)+" GB"],
       ["温度 / Temperature",s.temp_c==null?"-":s.temp_c+" ℃"],["版 / Version",s.release||s.version]];
     if(s.error)st.push(["エラー / Error",s.error]);

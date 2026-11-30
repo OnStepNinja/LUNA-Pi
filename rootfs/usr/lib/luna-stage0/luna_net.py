@@ -2,6 +2,8 @@
 # luna_net.py - LUNA-Pi stage 0: starts the Wi-Fi access point, watches it and writes the start-up log. Runs as root
 #
 # History:
+#   0.0.3  2026-11-30  WPS is off (Windows asked for an 8-digit PIN instead of the password). Tests if a memory limit really
+#                      works. The log also has the output of "iw station dump" (the signal was empty on a Pi Zero 2 W)
 #   0.0.2  2026-11-30  same program as 0.0.1. The image no longer starts systemd-firstboot (it could wait for an answer)
 #   0.0.1  2026-11-30  first version
 #
@@ -14,7 +16,7 @@
 #   LUNA_BOOT_LOG_PREV.txt. MAC addresses are hidden
 import json, os, re, signal, subprocess, sys, time
 
-VERSION = '0.0.2'
+VERSION = '0.0.3'
 IFACE = 'wlan0'
 ADDRESS = '192.168.44.1'
 PASSWORD = 'luna-pi-test'          # a public test password, the same in every test image
@@ -78,7 +80,8 @@ def profile_args(ssid, secure):
     if secure:
         # WPA2 (RSN, CCMP) only. 802.11w (pmf) is off, to keep the test simple
         a += ['wifi-sec.key-mgmt', 'wpa-psk', 'wifi-sec.proto', 'rsn', 'wifi-sec.pairwise', 'ccmp',
-              'wifi-sec.group', 'ccmp', 'wifi-sec.pmf', '1', 'wifi-sec.psk', PASSWORD]
+              'wifi-sec.group', 'ccmp', 'wifi-sec.pmf', '1', 'wifi-sec.wps-method', '1',   # 1 = WPS is off
+              'wifi-sec.psk', PASSWORD]
     return a
 
 
@@ -105,6 +108,25 @@ def parse_stations(text):
         s = re.search(r'signal:\s*(-?\d+)', block)
         out.append((block.split()[0].lower(), int(s.group(1)) if s else None))
     return out
+
+
+def memory_result(controllers, code, out):
+    """Result of memory_test(): 'works', 'off' (no memory controller), 'not working' or 'unknown'."""
+    words, on = out.split(), 'memory' in controllers.split()
+    if 'DONE' in words:
+        return 'not working' if on else 'off'
+    return 'works' if on and 'START' in words and code not in (0, 124) else 'unknown'
+
+
+def memory_test():
+    """Use 80 MB in a service that may use only 30 MB. If limits work, the system stops it before it prints DONE."""
+    code, out = run('systemd-run', '--quiet', '--wait', '--pipe', '--collect', '-p', 'User=luna-web',
+                    '-p', 'MemoryMax=30M', '-p', 'MemorySwapMax=0', '-p', 'RuntimeMaxSec=20',
+                    '/usr/bin/python3', '-B', '-c',
+                    "print('START', flush=True); x = b'x' * (80 << 20); print('DONE', flush=True)", timeout=40)
+    result = memory_result(read('/sys/fs/cgroup/cgroup.controllers'), code, out)
+    print('memory limit test: %s (exit code %s, output %r)' % (result, code, out[-200:]), flush=True)
+    return result
 
 
 def new_record(n):
@@ -138,6 +160,7 @@ class Net:
         self.prev_kept = not next_boot(self.state, read('/proc/sys/kernel/random/boot_id', '?'))
         self.now = self.state['history'][-1]
         self.ssid, self.error, self.stop = '', '', False
+        self.mem_limit = ''   # result of memory_test(). Empty = not tested yet
 
     def save(self):
         try:
@@ -215,7 +238,7 @@ class Net:
         return {'version': VERSION, 'release': read('/etc/luna-release'), 'model': read('/proc/device-tree/model', '?'),
                 'up': up, 'ssid': self.ssid, 'mode': self.now['mode'] if up else None, 'address': ADDRESS, 'error': self.error,
                 'boots': self.state['boots'], 'ap_s': self.now['ap_s'], 'tries': self.now['tries'], 'drops': self.now['drops'],
-                'uptime': uptime(),
+                'uptime': uptime(), 'mem_limit': self.mem_limit,
                 'mem_total_mb': int(mem.get('MemTotal', 0)) // 1024, 'mem_free_mb': int(mem.get('MemAvailable', 0)) // 1024,
                 'disk_total_mb': s.f_blocks * s.f_frsize // 1048576, 'disk_free_mb': s.f_bavail * s.f_frsize // 1048576,
                 'temp_c': round(int(temp) / 1000, 1) if temp.isdigit() else None,
@@ -259,6 +282,7 @@ class Net:
                 ('country', ['iw', 'reg', 'get']),
                 ('devices', ['nmcli', 'device']),
                 ('Wi-Fi', ['iw', 'dev', IFACE, 'info']),
+                ('connected devices (iw station dump)', ['iw', 'dev', IFACE, 'station', 'dump']),
                 ('addresses', ['ip', '-4', 'addr']),
                 ('cgroup controllers (memory limits need "memory")', ['cat', '/sys/fs/cgroup/cgroup.controllers']),
                 ('kernel command line', ['cat', '/proc/cmdline']),
@@ -291,6 +315,10 @@ class Net:
         self.write_status(st)
         self.console(up)
         self.write_log('after the start', st)
+        if not self.stop:
+            self.mem_limit = memory_test()
+            st = self.status(up)
+            self.write_status(st)
         started, retry_at, second, tick = time.monotonic(), time.monotonic() + 60, False, 0
         while not self.stop:
             time.sleep(1)

@@ -4,6 +4,7 @@
 # Result: work/luna-pi-stage0-<version>.img.xz and .sha256
 #
 # History:
+#   2026-11-30  0.0.3: turns on memory limits (cgroup) and checks that WPS is off
 #   2026-11-30  systemd-firstboot is off (it could stop the start and wait for an answer). Stronger compression
 #   2026-11-30  first version
 set -euo pipefail
@@ -49,7 +50,11 @@ chroot "$R" /usr/sbin/useradd --system --user-group --no-create-home --home-dir 
 step "settings"
 # Wi-Fi: the official image keeps it off until a country is set
 sed -i -E "1s/\s*cfg80211\.ieee80211_regdom=\S*//; 1s/\s*$/ cfg80211.ieee80211_regdom=$WIFI_COUNTRY/" "$B/cmdline.txt"
+# Memory limits: the boot firmware adds cgroup_disable=memory. These options come later on the line and turn it on again
+sed -i -E '1s/\s*$/ cgroup_enable=memory cgroup_memory=1/' "$B/cmdline.txt"
 cat "$B/cmdline.txt"
+grep -qE ' cgroup_enable=memory cgroup_memory=1$' "$B/cmdline.txt"
+if grep -H cgroup_disable "$B/cmdline.txt" "$B/config.txt"; then exit 1; fi
 [ "$(grep -c . "$B/cmdline.txt")" = 1 ]   # must stay one line
 sed -i 's/^WirelessEnabled=.*/WirelessEnabled=true/' "$R/var/lib/NetworkManager/NetworkManager.state"
 grep -qx 'WirelessEnabled=true' "$R/var/lib/NetworkManager/NetworkManager.state"
@@ -76,7 +81,7 @@ echo "systemd-analyze verify: ${V:-no messages}"
 if grep -q 'luna-' <<< "$V"; then exit 1; fi
 P=$(chroot "$R" /usr/bin/python3 -B /usr/lib/luna-stage0/luna_net.py --print-profile)
 echo "$P"
-for want in mode=ap band=bg channel=6 powersave=2 key-mgmt=wpa-psk 'proto=rsn;' 'pairwise=ccmp;' 'group=ccmp;' pmf=1 \
+for want in mode=ap band=bg channel=6 powersave=2 key-mgmt=wpa-psk 'proto=rsn;' 'pairwise=ccmp;' 'group=ccmp;' pmf=1 wps-method=1 \
             method=shared ssid=LUNA-PI-ABCD ssid=LUNA-PI-ABCD-OPEN; do
   grep -qxF "$want" <<< "$P" || { echo "missing in the Wi-Fi profile: $want"; exit 1; }
 done

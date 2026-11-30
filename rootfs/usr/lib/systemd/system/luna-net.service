@@ -1,7 +1,8 @@
 [Unit]
 Description=LUNA-Pi stage 0: Wi-Fi access point and start-up log
 Wants=NetworkManager.service
-After=NetworkManager.service systemd-tmpfiles-setup.service
+# At shutdown, wpa_supplicant is stopped after this service, so the last log still shows the Wi-Fi
+After=NetworkManager.service wpa_supplicant.service systemd-tmpfiles-setup.service
 RequiresMountsFor=/boot/firmware
 
 [Service]

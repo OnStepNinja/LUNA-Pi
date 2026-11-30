@@ -4,6 +4,7 @@
 # It has no Wi-Fi chip, so this also checks what happens when the Wi-Fi does not start
 #
 # History:
+#   2026-11-30  0.0.3: waits for the memory limit test and checks the stop order
 #   2026-11-30  also checks that systemd-firstboot does not start
 #   2026-11-30  first version
 set -euo pipefail
@@ -56,6 +57,21 @@ assert s['up'] is False and s['boots'] == 1 and 'not found' in s['error'] and s[
 assert get('/')[0] == 200 and get('/', 'evil.example')[0] == 421
 print('page: ok')
 EOF
+
+echo "--- memory limit test (this is the kernel of the build server, not the kernel of the Pi)"
+inside /usr/bin/python3 -B - <<'EOF'
+import http.client, json, time
+for _ in range(60):
+    c = http.client.HTTPConnection('127.0.0.1', 80, timeout=5)
+    c.putrequest('GET', '/api/status', skip_host=True); c.putheader('Host', '192.168.44.1'); c.endheaders()
+    m = json.loads(c.getresponse().read())['mem_limit']
+    if m: break
+    time.sleep(1)
+print('mem_limit:', m)
+assert m in ('works', 'off', 'not working'), m
+EOF
+inside journalctl -u luna-net.service --no-pager -o cat | grep 'memory limit test'
+inside systemctl show -p After --value luna-net.service | tr ' ' '\n' | grep -x wpa_supplicant.service
 
 echo "--- services"
 inside systemctl --no-pager show -p Id -p ActiveState -p User luna-net.service luna-web.service luna-power.path
