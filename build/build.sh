@@ -92,8 +92,8 @@ K=$(basename "$(ls -d "$R"/usr/lib/modules/*-rpi-v8 | head -1)")   # the kernel 
 for m in brcmfmac brcmfmac_wcc brcmfmac_cyw brcmfmac_bca; do
   echo "$m: $(chroot "$R" /usr/sbin/modinfo -k "$K" -F filename "$m")"
 done
-grep -q 'bcm2835-mmc\.ko' "$R/usr/lib/modules/$K/modules.builtin"     # SD host of the Wi-Fi chip (driver mmc-bcm2835)
-grep -q 'bcm2835-sdhost\.ko' "$R/usr/lib/modules/$K/modules.builtin"  # SD host of the SD card: another driver
+# Two different drivers: the Wi-Fi chip uses bcm2835-mmc (mmc-bcm2835), the SD card uses bcm2835 (sdhost-bcm2835)
+for m in bcm2835-mmc bcm2835; do grep "/mmc/host/$m\.ko\$" "$R/usr/lib/modules/$K/modules.builtin" || { echo "missing in the kernel: $m"; exit 1; }; done
 umount "$R/mnt" "$R/proc" "$R/dev"
 
 step "check: start the system in a container (nothing is saved. There is no Wi-Fi chip here)"
