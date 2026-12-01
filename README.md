@@ -23,6 +23,10 @@ The Wi-Fi country is set to Japan (`JP`) in `build/base-image.env`. Anyone conne
 
 Do not use the test image on a network you do not trust, and do not keep important data on the SD card.
 
+## When the Wi-Fi chip does not start
+
+Sometimes the Wi-Fi chip does not start and there is no `wlan0`. On a Pi Zero 2 W, the image then loads the Wi-Fi driver again, switches the power signal of the chip off and on, and at last restarts the Pi (at most 2 times in a row). The page shows what was done. `LUNA_WIFI_FAIL_nnn.txt` on the boot partition keeps the log. "Test the recovery" on the page tries the first two steps while the Wi-Fi works.
+
 ## License
 
 The files in this repository: see `LICENSE`. Raspberry Pi OS and its packages keep their own licenses. Their license files are in the image under `/usr/share/doc/*/copyright`, and the sources are provided by [Raspberry Pi](https://archive.raspberrypi.com/debian/) and [Debian](https://www.debian.org/distrib/packages).

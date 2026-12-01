@@ -2,11 +2,13 @@
 # luna_web.py - LUNA-Pi stage 0: the test page (http://192.168.44.1). Runs as the user luna-web, not as root
 #
 # History:
+#   0.0.4  2026-12-01  the action "wifitest" (test of the Wi-Fi recovery)
 #   0.0.1  2026-11-30  first version
 #
 # - It only reads status.json (written by luna_net.py)
-# - "Restart" and "Shut down" write one word to a file. luna-power.service (root) accepts only these two words
-# - These two are accepted only from this page itself: Host and Origin must be the address of the Pi, and the header
+# - "Restart", "Shut down" and "Test the recovery" write one word to a file. luna-power.service (root) accepts only
+#   these three words
+# - They are accepted only from this page itself: Host and Origin must be the address of the Pi, and the header
 #   X-LUNA is needed (a page of another site cannot send it without permission). There is no PIN in this test:
 #   anyone connected to the Wi-Fi of the Pi can restart it
 import json, os, sys
@@ -17,7 +19,7 @@ ADDRESS = os.environ.get('LUNA_ADDRESS', '192.168.44.1')
 HOST = ADDRESS + ('' if PORT == 80 else ':%d' % PORT)
 RUN_DIR = os.environ.get('LUNA_RUN', '/run/luna-stage0')
 HERE = os.path.dirname(os.path.abspath(__file__))
-ACTIONS = ('reboot', 'poweroff')
+ACTIONS = ('reboot', 'poweroff', 'wifitest')
 CSP = ("default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; "
        "base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
 

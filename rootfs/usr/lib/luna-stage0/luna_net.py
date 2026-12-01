@@ -2,6 +2,9 @@
 # luna_net.py - LUNA-Pi stage 0: starts the Wi-Fi access point, watches it and writes the start-up log. Runs as root
 #
 # History:
+#   0.0.4  2026-12-01  When wlan0 is missing: loads the driver again, switches the chip off and on (luna_wifi.py), then
+#                      restarts the Pi (at most 2 times in a row). Records it, and a test of the recovery can be started
+#                      from the page. LUNA_WIFI_FAIL_nnn.txt keeps the log of each start without wlan0
 #   0.0.3  2026-11-30  WPS is off (Windows asked for an 8-digit PIN instead of the password). Tests if a memory limit really
 #                      works. The log also has the output of "iw station dump" (the signal was empty on a Pi Zero 2 W)
 #   0.0.2  2026-11-30  same program as 0.0.1. The image no longer starts systemd-firstboot (it could wait for an answer)
@@ -16,7 +19,9 @@
 #   LUNA_BOOT_LOG_PREV.txt. MAC addresses are hidden
 import json, os, re, signal, subprocess, sys, time
 
-VERSION = '0.0.3'
+from luna_wifi import WifiChip, word
+
+VERSION = '0.0.4'
 IFACE = 'wlan0'
 ADDRESS = '192.168.44.1'
 PASSWORD = 'luna-pi-test'          # a public test password, the same in every test image
@@ -28,6 +33,10 @@ LOG_NAME, PREV_NAME = 'LUNA_BOOT_LOG.txt', 'LUNA_BOOT_LOG_PREV.txt'
 LEASES = '/var/lib/NetworkManager/dnsmasq-%s.leases' % IFACE
 TRIES = 3
 HISTORY = 30
+MAX_REBOOTS = 2                    # automatic restarts in a row. Set to 0 again when the access point is up
+CHIP_STEPS = ('driver', 'chip', 'chip')
+FAIL_FILES = 30                    # at most this many LUNA_WIFI_FAIL_nnn.txt files
+TEST_REQUEST = RUN_DIR + '/wifitest'
 
 
 def run(*cmd, timeout=30):
@@ -130,7 +139,8 @@ def memory_test():
 
 
 def new_record(n):
-    return {'n': n, 'ap_s': None, 'mode': None, 'tries': 0, 'drops': 0}
+    # fix = what was done when wlan0 was missing, such as ['driver:ng', 'chip:ok']. rsts = reset status of the Pi
+    return {'n': n, 'ap_s': None, 'mode': None, 'tries': 0, 'drops': 0, 'fix': [], 'rsts': ''}
 
 
 def load_state(text):
@@ -138,8 +148,13 @@ def load_state(text):
     try:
         s = json.loads(text or '{}')
         ok = isinstance(s, dict) and isinstance(s.get('boots', 0), int) and isinstance(s.get('history', []), list) \
-            and all(isinstance(h, dict) and set(new_record(0)) <= set(h) for h in s.get('history', []))
-        return s if ok else {}
+            and isinstance(s.get('auto_reboots', 0), int) \
+            and all(isinstance(h, dict) and {'n', 'ap_s', 'mode', 'tries', 'drops'} <= set(h)
+                    and isinstance(h.get('fix', []), list) for h in s.get('history', []))
+        if not ok:
+            return {}
+        s['history'] = [{**new_record(0), **h} for h in s.get('history', [])]   # add the fields of newer versions
+        return s
     except ValueError:
         return {}
 
@@ -154,19 +169,95 @@ def next_boot(state, boot_id):
     return True
 
 
+def may_reboot(state, zero2w, ap_was_up, forced=False):
+    """An automatic restart is allowed only on a Pi Zero 2 W, before the access point was up (or in the test of the
+    recovery), and at most MAX_REBOOTS times in a row."""
+    return zero2w and (forced or not ap_was_up) and state.get('auto_reboots', 0) < MAX_REBOOTS
+
+
 class Net:
     def __init__(self):
+        self.chip = WifiChip()
         self.state = load_state(read(STATE_FILE))
         self.prev_kept = not next_boot(self.state, read('/proc/sys/kernel/random/boot_id', '?'))
         self.now = self.state['history'][-1]
         self.ssid, self.error, self.stop = '', '', False
         self.mem_limit = ''   # result of memory_test(). Empty = not tested yet
+        self.state.setdefault('auto_reboots', 0)
+        if not self.now['rsts']:
+            c, o = run('vcgencmd', 'get_rsts', timeout=5)
+            self.now['rsts'] = o[-40:] if c == 0 else '?'
 
     def save(self):
         try:
             write_atomic(STATE_FILE, json.dumps(self.state))
+            return True
         except OSError as e:
             print('cannot save the state:', e, flush=True)
+            return False
+
+    def note(self, text):
+        if len(self.now['fix']) < 12:
+            self.now['fix'].append(text)
+        print('Wi-Fi chip: ' + text, flush=True)
+        self.save()
+
+    def fix_chip(self):
+        """wlan0 is missing: try to start the Wi-Fi chip again. True when wlan0 is back."""
+        print('%s is missing. Trying to start the Wi-Fi chip again' % IFACE, flush=True)
+        for step in CHIP_STEPS:
+            if self.stop:
+                return False
+            result = self.chip.reload_driver() if step == 'driver' else self.chip.power_cycle_chip()
+            self.note(step + ':' + word(result))
+            if self.chip.present():
+                return True
+        return False
+
+    def reboot(self, forced=False):
+        """Restart the Pi when it is allowed and the count could be saved. Then wait for the shutdown."""
+        if self.stop or not may_reboot(self.state, self.chip.is_zero2w(), self.now['ap_s'] is not None, forced):
+            return
+        count = self.state['auto_reboots'] + 1
+        self.state['auto_reboots'] = count
+        self.note('reboot')
+        # Read the count back from the card: without it the Pi could restart again and again
+        if not self.save() or load_state(read(STATE_FILE)).get('auto_reboots') != count:
+            print('the count could not be saved: no restart', flush=True)
+            return
+        st = self.status(False)
+        self.write_status(st)
+        self.write_log('before automatic restart %d of %d' % (count, MAX_REBOOTS), st)
+        self.write_fail_log(st)
+        run('systemctl', '--no-block', 'reboot')
+        for _ in range(180):
+            if self.stop:
+                return
+            time.sleep(1)
+
+    def self_test(self):
+        """Started from the page: try both ways to start the chip again while it works."""
+        print('test of the Wi-Fi recovery', flush=True)
+        test = self.state['wifitest'] = {'boot': self.state['boots'], 'result': 'running'}
+        self.save()
+        run('nmcli', 'connection', 'down', 'id', CON, timeout=40)
+        for name, step in (('driver', self.chip.reload_driver), ('chip', self.chip.power_cycle_chip)):
+            t = time.monotonic()
+            test[name] = word(step())
+            test[name + '_s'] = round(time.monotonic() - t, 1)
+            print('test %s: %s in %s s' % (name, test[name], test[name + '_s']), flush=True)
+            self.save()
+            if not self.chip.present():
+                break
+        t = time.monotonic()
+        up = self.bring_up()
+        test['ap'], test['ap_s'] = word(up), round(time.monotonic() - t, 1)
+        test['result'] = 'ok' if up and test.get('driver') == 'ok' and test.get('chip') == 'ok' else 'ng'
+        self.save()
+        self.write_log('after the test of the Wi-Fi recovery', self.status(up))
+        if not up and not self.chip.present():
+            self.reboot(forced=True)
+        return up
 
     def ap_ok(self):
         c, o = run('iw', 'dev', IFACE, 'info', timeout=10)
@@ -192,16 +283,35 @@ class Net:
         return False
 
     def bring_up(self):
-        for _ in range(60):   # wait for the Wi-Fi chip and for NetworkManager
+        for _ in range(60):   # wait for NetworkManager
             if self.stop:
                 return False
-            if os.path.exists('/sys/class/net/' + IFACE) and run('nmcli', '-t', '-f', 'RUNNING', 'general')[1] == 'running':
+            if run('nmcli', '-t', '-f', 'RUNNING', 'general')[1] == 'running':
                 break
             time.sleep(1)
         else:
-            self.error = 'the Wi-Fi chip (%s) or NetworkManager was not found within 60 s' % IFACE
+            self.error = 'NetworkManager did not start within 60 s'
             print(self.error, flush=True)
             return False
+        # Normally wlan0 is there before this program starts
+        for _ in range(15):
+            if self.stop or self.chip.present():
+                break
+            time.sleep(1)
+        if self.stop:
+            return False
+        if not self.chip.present():
+            back = self.fix_chip()
+            if self.stop:
+                return False
+            if not back:
+                self.error = 'the Wi-Fi chip (%s) was not found' % IFACE
+                print(self.error, flush=True)
+                self.reboot()
+                self.write_fail_log(self.status(False))
+                return False
+            self.write_fail_log(self.status(False))
+            time.sleep(2)
         # Wi-Fi is off in the official image until a country is set. The country is on the kernel command line
         run('rfkill', 'unblock', 'wifi')
         run('nmcli', 'radio', 'wifi', 'on')
@@ -215,6 +325,7 @@ class Net:
             self.now['tries'] += 1
             if self.start_ap(secure):
                 self.error = ''
+                self.state['auto_reboots'] = 0
                 self.now['mode'] = 'WPA2' if secure else 'OPEN'
                 if self.now['ap_s'] is None:
                     self.now['ap_s'] = uptime()
@@ -238,7 +349,8 @@ class Net:
         return {'version': VERSION, 'release': read('/etc/luna-release'), 'model': read('/proc/device-tree/model', '?'),
                 'up': up, 'ssid': self.ssid, 'mode': self.now['mode'] if up else None, 'address': ADDRESS, 'error': self.error,
                 'boots': self.state['boots'], 'ap_s': self.now['ap_s'], 'tries': self.now['tries'], 'drops': self.now['drops'],
-                'uptime': uptime(), 'mem_limit': self.mem_limit,
+                'uptime': uptime(), 'mem_limit': self.mem_limit, 'fix': self.now['fix'], 'rsts': self.now['rsts'],
+                'auto_reboots': self.state['auto_reboots'], 'wifitest': self.state.get('wifitest'),
                 'mem_total_mb': int(mem.get('MemTotal', 0)) // 1024, 'mem_free_mb': int(mem.get('MemAvailable', 0)) // 1024,
                 'disk_total_mb': s.f_blocks * s.f_frsize // 1048576, 'disk_free_mb': s.f_bavail * s.f_frsize // 1048576,
                 'temp_c': round(int(temp) / 1000, 1) if temp.isdigit() else None,
@@ -262,7 +374,16 @@ class Net:
         except OSError:
             pass
 
-    def write_log(self, why, st):
+    def write_fail_log(self, st):
+        """Keep the log of a start without wlan0. One file for each boot."""
+        name = 'LUNA_WIFI_FAIL_%03d.txt' % self.state['boots']
+        try:
+            if len([n for n in os.listdir(BOOT_DIR) if n.startswith('LUNA_WIFI_FAIL_') and n != name]) < FAIL_FILES:
+                self.write_log('after the Wi-Fi chip was missing', st, name)
+        except OSError as e:
+            print('cannot write %s: %s' % (name, e), flush=True)
+
+    def write_log(self, why, st, name=LOG_NAME):
         """Write the start-up log to the boot partition."""
         if not os.path.ismount(BOOT_DIR):
             print('the boot partition is not mounted: no log', flush=True)
@@ -272,7 +393,7 @@ class Net:
         out += ['%s: %s' % (k, v) for k, v in st.items() if k not in ('history', 'clients')]
         out += ['clients: %d' % len(st['clients']), '',
                 '--- boots (ap_s = seconds until the Wi-Fi was ready. None = it was not ready)']
-        out += ['boot %(n)s: ap_s=%(ap_s)s mode=%(mode)s tries=%(tries)s drops=%(drops)s' % h for h in self.state['history']]
+        out += ['boot %(n)s: ap_s=%(ap_s)s mode=%(mode)s tries=%(tries)s drops=%(drops)s fix=%(fix)s rsts=%(rsts)s' % h for h in self.state['history']]
         for title, cmd in (
                 ('kernel', ['uname', '-a']),
                 ('start-up time', ['systemd-analyze']),
@@ -295,9 +416,9 @@ class Net:
         k = run('journalctl', '-b', '-k', '--no-pager', '-o', 'short-monotonic', timeout=20)[1]
         want = re.compile(r'brcm|cfg80211|ieee80211|wlan|mmc|EXT4|FAT-fs|voltage|throttl|out of memory|oom', re.I)
         out += [x for x in k.splitlines() if want.search(x)][-120:]
-        path = os.path.join(BOOT_DIR, LOG_NAME)
+        path = os.path.join(BOOT_DIR, name)
         try:
-            if not self.prev_kept:
+            if name == LOG_NAME and not self.prev_kept:
                 if os.path.exists(path):
                     os.replace(path, os.path.join(BOOT_DIR, PREV_NAME))
                 self.prev_kept = True
@@ -325,6 +446,14 @@ class Net:
             tick += 1
             if tick % 3:
                 continue
+            if os.path.exists(TEST_REQUEST):
+                try:
+                    os.remove(TEST_REQUEST)
+                except OSError as e:   # without this, the test would start again and again
+                    print('cannot remove the request:', e, flush=True)
+                else:
+                    up = self.self_test()
+                    retry_at = time.monotonic() + 60
             was, up = up, self.ap_ok()
             if was and not up:
                 self.now['drops'] += 1

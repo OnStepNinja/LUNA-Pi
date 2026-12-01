@@ -4,6 +4,7 @@
 # Result: work/luna-pi-stage0-<version>.img.xz and .sha256
 #
 # History:
+#   2026-12-01  0.0.4: checks the tools and drivers of the Wi-Fi recovery
 #   2026-11-30  0.0.3: turns on memory limits (cgroup) and checks that WPS is off
 #   2026-11-30  systemd-firstboot is off (it could stop the start and wait for an answer). Stronger compression
 #   2026-11-30  first version
@@ -86,6 +87,13 @@ for want in mode=ap band=bg channel=6 powersave=2 key-mgmt=wpa-psk 'proto=rsn;' 
   grep -qxF "$want" <<< "$P" || { echo "missing in the Wi-Fi profile: $want"; exit 1; }
 done
 [ "$(grep -cE '^address1=192\.168\.44\.1/24$' <<< "$P")" = 2 ] || { echo "wrong address"; exit 1; }
+for t in pinctrl vcgencmd modprobe; do chroot "$R" /bin/sh -c "command -v $t" || { echo "missing: $t"; exit 1; }; done
+K=$(basename "$(ls -d "$R"/usr/lib/modules/*-rpi-v8 | head -1)")   # the kernel of the Zero 2 W
+for m in brcmfmac brcmfmac_wcc brcmfmac_cyw brcmfmac_bca; do
+  echo "$m: $(chroot "$R" /usr/sbin/modinfo -k "$K" -F filename "$m")"
+done
+grep -q 'bcm2835-mmc\.ko' "$R/usr/lib/modules/$K/modules.builtin"     # SD host of the Wi-Fi chip (driver mmc-bcm2835)
+grep -q 'bcm2835-sdhost\.ko' "$R/usr/lib/modules/$K/modules.builtin"  # SD host of the SD card: another driver
 umount "$R/mnt" "$R/proc" "$R/dev"
 
 step "check: start the system in a container (nothing is saved. There is no Wi-Fi chip here)"
@@ -97,7 +105,7 @@ if ls "$R"/etc/ssh/ssh_host_* 2>/dev/null; then exit 1; fi
 if awk -F: '$2 !~ /^[*!]/ {print "has a password: " $1; bad = 1} END {exit !bad}' "$R/etc/shadow"; then exit 1; fi
 [ -z "$(find "$R/etc/NetworkManager/system-connections" -type f)" ]
 [ ! -e "$R/var/lib/luna-stage0" ]
-if [ -n "$(find "$B" -maxdepth 1 -iname 'LUNA_BOOT_LOG*')" ]; then exit 1; fi
+if [ -n "$(find "$B" -maxdepth 1 -iname 'LUNA_*')" ]; then exit 1; fi
 if find "$R/usr/lib/luna-stage0" -name '__pycache__' | grep .; then exit 1; fi
 df -h "$R" "$B"
 

@@ -1,7 +1,7 @@
 <!DOCTYPE html>
 <html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>LUNA-Pi stage 0</title>
-<!-- LUNA-Pi stage 0 test page. History: 0.0.3 2026-11-30 shows if memory limits work / 0.0.1 2026-11-30 first version -->
+<!-- LUNA-Pi stage 0 test page. History: 0.0.4 2026-12-01 Wi-Fi recovery (record and test) / 0.0.3 2026-11-30 shows if memory limits work / 0.0.1 2026-11-30 first version -->
 <style>
 :root{color-scheme:dark}
 body{margin:0;background:#0b1020;color:#e6ebf5;font:16px/1.6 system-ui,sans-serif}
@@ -21,6 +21,10 @@ button:disabled{opacity:.5}.off{background:#6b2c2c;border-color:#a04a4a}
 <div class="c"><h2>状態 <span class="d">Status</span></h2><table id="st"></table></div>
 <div class="c"><h2>つながっている機器 <span class="d">Connected devices</span></h2><table id="cl"></table></div>
 <div class="c"><h2>起動の記録 <span class="d">Boots</span></h2><table id="hist"></table></div>
+<div class="c"><h2>Wi-Fi の復旧の試験 <span class="d">Wi-Fi recovery test</span></h2>
+<button id="wt">Wi-Fi の復旧を試す / Test the recovery</button>
+<div class="d">Wi-Fi が 1〜2 分切れます。終わったら、つなぎ直してください。<br>The Wi-Fi stops for 1-2 minutes. Then connect again.</div>
+<table id="wr"></table></div>
 <div class="c"><h2>電源 <span class="d">Power</span></h2>
 <button id="rb">再起動 / Restart</button><button id="po" class="off">電源を切る / Shut down</button>
 <div class="d" id="pm">電源を切るときは、ボタンを押し、緑の LED が消えてから電源を抜いてください。<br>Press "Shut down" and wait until the green LED goes off before you unplug the power.</div></div>
@@ -37,6 +41,8 @@ function rows(id,head,list){
     t.append(tr);
   }
 }
+const FIX={driver:"ドライバ / driver",chip:"電源 / chip power",reboot:"再起動 / restart"},RES={ok:"○",ng:"×",skip:"-"};
+const fixText=f=>f&&f.length?f.map(x=>{const[a,b]=x.split(":");return (FIX[a]||a)+(b?" "+(RES[b]||b):"")}).join("、"):"なし / None";
 let off=false;
 async function load(){
   if(off)return;
@@ -57,6 +63,7 @@ async function load(){
       ["メモリの空き / Free memory",s.mem_free_mb+" / "+s.mem_total_mb+" MB"],
       ["メモリの上限 / Memory limit",({works:"使えます / Works",off:"使えません(機能が切れています) / Off","not working":"効きません / Not working",unknown:"分かりません / Unknown"})[s.mem_limit]||"調べています… / Testing…"],
       ["SD の空き / Free SD",(s.disk_free_mb/1024).toFixed(1)+" / "+(s.disk_total_mb/1024).toFixed(1)+" GB"],
+      ["Wi-Fi の準備のやり直し / Recovery",fixText(s.fix)],["自動で再起動した回数(連続) / Auto restarts in a row",s.auto_reboots],
       ["温度 / Temperature",s.temp_c==null?"-":s.temp_c+" ℃"],["版 / Version",s.release||s.version]];
     if(s.error)st.push(["エラー / Error",s.error]);
     rows("st",null,st);
@@ -66,25 +73,33 @@ async function load(){
       return [a,c.name,c.signal==null?"-":c.signal+" dBm"];
     });
     rows("cl",cl.length?["IP","名前 / Name","電波 / Signal"]:null,cl.length?cl:[["なし / None"]]);
-    rows("hist",["回 / No.","Wi-Fi まで / Ready","方式 / Security","止まった / Drops"],
-      s.history.slice().reverse().map(h=>[h.n,h.ap_s==null?"使えず / Failed":h.ap_s+" s",h.mode,h.drops]));
+    rows("hist",["回 / No.","Wi-Fi まで / Ready","方式 / Security","やり直し / Recovery","止まった / Drops"],
+      s.history.slice().reverse().map(h=>[h.n,h.ap_s==null?"使えず / Failed":h.ap_s+" s",h.mode,fixText(h.fix),h.drops]));
+    const w=s.wifitest,res={ok:"成功 / OK",ng:"失敗 / Failed",skip:"できません / Skipped"};
+    const part=(k,t)=>w[k]?[t,res[w[k]]+(w[k+"_s"]==null?"":" ("+w[k+"_s"]+" s)")]:[t,"-"];
+    rows("wr",null,!w?[["まだ試していません / Not tested yet"]]:[
+      ["結果 / Result",w.result!=="running"?res[w.result]:w.boot===s.boots?"試しています… / Testing…":"途中で止まりました / Interrupted"],
+      ["試したときの起動 / Boot No.",w.boot],part("driver","ドライバの読み込み直し / Reload the driver"),
+      part("chip","チップの電源の入れ直し / Switch the chip off and on"),part("ap","Wi-Fi の再開 / Start the Wi-Fi")]);
   }catch(e){
     if(off)return;
     $("big").textContent="Pi につながりません。Wi-Fi の接続を確かめてください / Cannot reach the Pi";$("big").className="ng";
   }finally{clearTimeout(tm)}
 }
+const lock=v=>{$("rb").disabled=$("po").disabled=$("wt").disabled=v};
 async function power(action,q,done){
   if(!confirm(q))return;
-  $("rb").disabled=$("po").disabled=true;
+  lock(true);
   try{
     const r=await fetch("/api/power",{method:"POST",headers:{"X-LUNA":"1","Content-Type":"text/plain"},body:action});
     if(!r.ok)throw new Error("status "+r.status);
     $("pm").textContent=done;
     if(action==="poweroff"){off=true;$("big").textContent="電源を切っています / Shutting down";$("big").className=""}
-    else setTimeout(()=>{$("rb").disabled=$("po").disabled=false},60000);
-  }catch(e){$("pm").textContent="できませんでした / Failed";$("rb").disabled=$("po").disabled=false}
+    else setTimeout(()=>lock(false),60000);
+  }catch(e){$("pm").textContent="できませんでした / Failed";lock(false)}
 }
 $("rb").onclick=()=>power("reboot","再起動しますか? / Restart?","再起動しています。1〜2 分待って、もう一度 Pi の Wi-Fi につないでください。 / Restarting. Wait 1-2 minutes and connect to the Wi-Fi again.");
 $("po").onclick=()=>power("poweroff","電源を切りますか? / Shut down?","緑の LED が消えてから、電源を抜いてください。 / Wait until the green LED goes off, then unplug the power.");
+$("wt").onclick=()=>power("wifitest","Wi-Fi が 1〜2 分切れます。試しますか? / The Wi-Fi stops for 1-2 minutes. Start the test?","復旧を試しています。2 分待って、もう一度 Pi の Wi-Fi につないでください。 / Testing. Wait 2 minutes and connect to the Wi-Fi again.");
 load();setInterval(load,3000);
 </script></main></body></html>

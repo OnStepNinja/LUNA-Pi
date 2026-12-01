@@ -7,17 +7,19 @@ LIB = os.path.join(HERE, '..', 'rootfs', 'usr', 'lib', 'luna-stage0')
 sys.path.insert(0, LIB)
 sys.dont_write_bytecode = True
 import luna_net as net
+import luna_wifi as wifi
 
 PORT = 8794
 HOST = '127.0.0.1:%d' % PORT
 SAMPLE = {
-    'version': '0.0.3', 'release': 'LUNA-Pi stage 0, 0.0.3 (sample)', 'model': 'Raspberry Pi Zero 2 W Rev 1.0 (sample)',
+    'version': '0.0.4', 'release': 'LUNA-Pi stage 0, 0.0.4 (sample)', 'model': 'Raspberry Pi Zero 2 W Rev 1.0 (sample)',
     'up': True, 'ssid': 'LUNA-PI-ABCD', 'mode': 'WPA2', 'address': '192.168.44.1', 'error': '', 'boots': 3, 'ap_s': 24.6,
-    'tries': 1, 'drops': 0, 'uptime': 754.2, 'mem_limit': 'works', 'mem_total_mb': 418, 'mem_free_mb': 262, 'disk_total_mb': 29300,
+    'tries': 1, 'drops': 0, 'uptime': 754.2, 'mem_limit': 'works', 'fix': ['driver:ng', 'chip:ok'], 'rsts': 'get_rsts=1000', 'auto_reboots': 0,
+    'wifitest': {'boot': 3, 'result': 'ok', 'driver': 'ok', 'driver_s': 3.1, 'chip': 'ok', 'chip_s': 5.2, 'ap': 'ok', 'ap_s': 4.0}, 'mem_total_mb': 418, 'mem_free_mb': 262, 'disk_total_mb': 29300,
     'disk_free_mb': 26900, 'temp_c': 46.2,
-    'history': [{'n': 1, 'ap_s': 41.3, 'mode': 'WPA2', 'tries': 1, 'drops': 0},
-                {'n': 2, 'ap_s': None, 'mode': None, 'tries': 4, 'drops': 0},
-                {'n': 3, 'ap_s': 24.6, 'mode': 'WPA2', 'tries': 1, 'drops': 0}],
+    'history': [{'n': 1, 'ap_s': 41.3, 'mode': 'WPA2', 'tries': 1, 'drops': 0, 'fix': []},
+                {'n': 2, 'ap_s': None, 'mode': None, 'tries': 0, 'drops': 0, 'fix': ['driver:ng', 'chip:ng', 'chip:ng', 'reboot']},
+                {'n': 3, 'ap_s': 24.6, 'mode': 'WPA2', 'tries': 1, 'drops': 0, 'fix': ['driver:ng', 'chip:ok']}],
     'clients': [{'ip': '192.168.44.57', 'name': 'esp32-B580', 'signal': -48},
                 {'ip': '192.168.44.80', 'name': '<img src=x onerror=alert(1)>', 'signal': None}]}
 
@@ -96,7 +98,7 @@ class NetTest(unittest.TestCase):
         self.assertEqual((s['boots'], len(s['history']), s['history'][-1]['n']), (41, net.HISTORY, 41))
 
     def test_broken_state(self):
-        for bad in ('{', '[]', '{"boots":"x"}', '{"history":[1]}', '{"history":[{"n":1}]}', 'null'):
+        for bad in ('{', '[]', '{"boots":"x"}', '{"history":[1]}', '{"history":[{"n":1}]}', 'null', '{"auto_reboots":"x"}'):
             s = net.load_state(bad)
             self.assertEqual(s, {}, bad)
             self.assertTrue(net.next_boot(s, 'a'))
@@ -109,6 +111,135 @@ class NetTest(unittest.TestCase):
             with open(p, 'rb') as f:
                 self.assertEqual(f.read(), b'\xef\xbb\xbfc\r\nd\r\n')
             self.assertEqual(os.listdir(d), ['log.txt'])
+
+
+    def test_old_state(self):
+        s = net.load_state('{"boots":1,"history":[{"n":1,"ap_s":2,"mode":"WPA2","tries":1,"drops":0}]}')   # from 0.0.3
+        self.assertEqual((s['history'][0]['fix'], s['history'][0]['rsts'], s['history'][0]['ap_s']), ([], '', 2))
+
+    def test_may_reboot(self):
+        for want, args in ((True, ({}, True, False)), (True, ({'auto_reboots': 1}, True, False)),
+                           (False, ({'auto_reboots': 2}, True, False)), (False, ({'auto_reboots': 2}, True, False, True)),
+                           (False, ({}, False, False)), (False, ({}, False, True, True)),
+                           (False, ({}, True, True)), (True, ({}, True, True, True))):
+            self.assertEqual(net.may_reboot(*args), want, args)
+
+
+class FakeChip(wifi.WifiChip):
+    """A Pi in a temporary folder ("_" instead of ":" in names, for Windows). "behave" says what works. self.did: the actions"""
+    def __init__(self, root, behave=(), model=wifi.MODEL, pin=True):
+        super().__init__(root, sleep=lambda s: None)
+        self.behave, self.pin, self.did = set(behave), pin, []
+        self.put('proc/device-tree/compatible', model + '\0brcm,bcm2837\0')
+        self.put('sys/bus/platform/drivers/mmc-bcm2835/3f300000.mmcnr', '')
+        self.put('sys/bus/platform/devices/3f300000.mmcnr/mmc_host/mmc1/mmc1_0001/type', 'SDIO')
+        self.put('sys/bus/platform/devices/3f202000.mmc/mmc_host/mmc0/mmc0_0001/block/mmcblk0/size', '1')   # the SD card
+
+    def put(self, p, text=None):
+        p = self.path(*p.split('/'))
+        if text is None:
+            if os.path.exists(p):
+                os.remove(p)
+            return
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        with open(p, 'w', encoding='ascii', newline='') as f:
+            f.write(text)
+
+    def wlan(self, on):
+        self.put('sys/class/net/wlan0', '' if on else None)
+
+    def command(self, *cmd, timeout=15):
+        if cmd[0] == 'modprobe' and cmd[1] == '-r':
+            self.did.append('unload ' + cmd[2])
+            if 'hang' in self.behave:
+                return None
+            if cmd[2] == 'brcmfmac' and 'stuck' not in self.behave:
+                self.wlan(False)
+        elif cmd[0] == 'modprobe':
+            self.did.append('load')
+            if 'driver' in self.behave or ('chip' in self.behave and 'pin high' in self.did):
+                self.wlan(True)
+        elif cmd[0] == 'pinctrl':
+            assert cmd[1:4] == ('set', '41', 'op'), cmd
+            self.did.append('pin ' + {'dh': 'high', 'dl': 'low'}[cmd[4]])
+        elif cmd[0] == '/bin/sh':
+            name, path = cmd[-2:]
+            assert name == '3f300000.mmcnr' and 'mmc-bcm2835' in path, cmd
+            action = os.path.basename(path)
+            self.did.append(action)
+            if action not in self.behave:   # "unbind" in behave = unbind does not work
+                self.put('sys/bus/platform/drivers/mmc-bcm2835/' + name, '' if action == 'bind' else None)
+        else:
+            raise AssertionError(cmd)
+        return 0
+
+    def wl_on_ready(self):
+        return self.pin
+
+
+class ChipTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+
+    def chip(self, *a, **k):
+        return FakeChip(self.tmp.name, *a, **k)
+
+    def test_driver(self):
+        c = self.chip(['driver'])
+        self.assertIs(c.reload_driver(), True)
+        self.assertEqual(c.did[-2:], ['unload brcmfmac', 'load'])
+        self.assertIs(self.chip([]).reload_driver(), False)
+
+    def test_chip_order(self):
+        c = self.chip(['chip'])
+        self.assertIs(c.power_cycle_chip(), True)
+        self.assertEqual(c.did[-6:], ['unload brcmfmac', 'unbind', 'pin low', 'pin high', 'bind', 'load'])
+        self.assertIs(self.chip([]).power_cycle_chip(), False)
+
+    def test_working_chip_must_go_away_first(self):
+        c = self.chip(['driver', 'stuck'])
+        c.wlan(True)
+        self.assertIs(c.reload_driver(), False)
+        self.assertIs(c.power_cycle_chip(), False)
+        self.assertFalse([x for x in c.did if x.startswith('pin') or x in ('bind', 'unbind')])
+
+    def test_no_power_off_when_unbind_fails(self):
+        c = self.chip(['chip', 'unbind'])
+        self.assertIs(c.power_cycle_chip(), False)
+        self.assertFalse([x for x in c.did if x.startswith('pin')])
+        self.assertEqual(c.did[-1], 'load')
+
+    def test_hanging_command(self):
+        c = self.chip(['hang'])
+        self.assertIs(c.reload_driver(), False)
+        self.assertIs(c.power_cycle_chip(), False)
+        self.assertFalse([x for x in c.did if x.startswith('pin') or x in ('bind', 'unbind')])
+
+    def test_nothing_is_touched(self):
+        other = self.chip(['driver', 'chip'], model='raspberrypi,5-model-b')
+        self.assertIsNone(other.reload_driver())
+        self.assertIsNone(other.power_cycle_chip())
+        wrong_pin = self.chip(['chip'], pin=False)
+        self.assertIsNone(wrong_pin.power_cycle_chip())
+        disk = self.chip(['chip'])
+        disk.put('sys/bus/platform/devices/3f300000.mmcnr/mmc_host/mmc1/mmc1_0001/block/mmcblk0/size', '1')
+        self.assertIsNone(disk.host())
+        self.assertIsNone(disk.power_cycle_chip())
+        self.assertEqual(other.did + wrong_pin.did + disk.did, [])
+
+    def test_host_must_be_the_only_one(self):
+        c = self.chip()
+        self.assertEqual(c.host(), '3f300000.mmcnr')
+        c.put('sys/bus/platform/devices/3f400000.mmcnr/uevent', '')
+        self.assertIsNone(c.host())
+
+    def test_pin_line(self):
+        for want, line in ((True, '41: op dh pn | hi // WL_ON = output\n'), (True, '41: op -- pn | hi // WL_ON/GPIO41 = output\n'),
+                           (False, '41: ip    pn | hi // WL_ON = input\n'), (False, '41: op dh pn | hi // GPIO41 = output\n'),
+                           (False, '42: op dh pn | hi // WL_ON = output\n'), (False, ''),
+                           (False, '41: op dh pn | hi // WL_ON = output\n42: op dh pn | hi // BT_ON = output\n')):
+            self.assertEqual(wifi.wl_on_line(line), want, line)
 
 
 class WebTest(unittest.TestCase):
@@ -179,7 +310,7 @@ class WebTest(unittest.TestCase):
         self.assertFalse(os.path.exists(self.req))
 
     def test_power_accepted(self):
-        for body in (b'reboot', b'poweroff'):
+        for body in (b'reboot', b'poweroff', b'wifitest'):
             self.assertEqual(self.power(body), 200)
             with open(self.req, 'rb') as f:
                 self.assertEqual(f.read(), body)

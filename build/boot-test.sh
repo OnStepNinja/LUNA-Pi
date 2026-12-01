@@ -4,6 +4,7 @@
 # It has no Wi-Fi chip, so this also checks what happens when the Wi-Fi does not start
 #
 # History:
+#   2026-12-01  0.0.4: without a Pi nothing must be touched or restarted. Also starts the test of the Wi-Fi recovery
 #   2026-11-30  0.0.3: waits for the memory limit test and checks the stop order
 #   2026-11-30  also checks that systemd-firstboot does not start
 #   2026-11-30  first version
@@ -55,6 +56,7 @@ s = json.loads(body)
 print({k: s[k] for k in ('release', 'up', 'error', 'boots', 'tries', 'mem_total_mb', 'disk_total_mb')})
 assert s['up'] is False and s['boots'] == 1 and 'not found' in s['error'] and s['history'][0]['ap_s'] is None, s
 assert get('/')[0] == 200 and get('/', 'evil.example')[0] == 421
+assert s['fix'] == ['driver:skip', 'chip:skip', 'chip:skip'] and s['auto_reboots'] == 0, s
 print('page: ok')
 EOF
 
@@ -98,6 +100,25 @@ inside /bin/sh -c 'echo rm > /run/luna-stage0/req/request'
 for _ in $(seq 20); do inside test ! -e /run/luna-stage0/req/request && break; sleep 1; done
 inside test ! -e /run/luna-stage0/req/request
 inside journalctl -u luna-power.service --no-pager -o cat | grep -x 'request refused'
+
+echo "--- the log of a start without wlan0"
+grep -q 'after the Wi-Fi chip was missing' "$BOOT/LUNA_WIFI_FAIL_001.txt"
+
+echo "--- the test of the Wi-Fi recovery (no Pi: every step must be skipped, and no restart)"
+inside /bin/sh -c 'echo wifitest > /run/luna-stage0/req/request'
+inside /usr/bin/python3 -B - <<'EOF'
+import http.client, json, time
+w = None
+for _ in range(180):
+    c = http.client.HTTPConnection('127.0.0.1', 80, timeout=5)
+    c.putrequest('GET', '/api/status', skip_host=True); c.putheader('Host', '192.168.44.1'); c.endheaders()
+    s = json.loads(c.getresponse().read()); w = s['wifitest']
+    if w and w['result'] != 'running': break
+    time.sleep(1)
+print('wifitest:', w)
+assert w and w['driver'] == 'skip' and w['result'] == 'ng' and s['auto_reboots'] == 0 and s['boots'] == 1, s
+EOF
+inside test ! -e /run/luna-stage0/wifitest
 
 echo "--- the Shut down button"
 inside /usr/bin/python3 -B - <<'EOF'
